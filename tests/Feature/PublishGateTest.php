@@ -81,6 +81,25 @@ it('finds a document linked from prose', function () {
     expect(app(PublishGate::class)->blockers($entry))->toHaveCount(1);
 });
 
+it('finds a document linked with a native Statamic reference', function (array $data) {
+    ($this->put)('reports/handbook.pdf', 'pdf/untagged.pdf');
+    $this->artisan('docs:check --sync')->assertExitCode(0);
+    ($this->ungrandfathered)();
+
+    $blockers = app(PublishGate::class)->blockers(($this->page)($data));
+
+    expect($blockers->pluck('asset_id')->all())->toBe(['documents::reports/handbook.pdf']);
+})->with([
+    'Bard' => [['body' => [
+        ['type' => 'paragraph', 'content' => [
+            ['type' => 'text', 'text' => 'Handbook', 'marks' => [
+                ['type' => 'link', 'attrs' => ['href' => 'statamic://asset::documents::reports/handbook.pdf']],
+            ]],
+        ]],
+    ]]],
+    'Link field' => [['document' => 'asset::documents::reports/handbook.pdf']],
+]);
+
 it('is not thrown by a link to another entry', function () {
     // A Bard link mark, a Link field or a related field stores
     // `statamic://entry::<id>`. parse_url() calls that malformed and returns
