@@ -111,6 +111,12 @@ final class DocumentReferences
 
     private function resolve(string $candidate): ?Asset
     {
+        // Bard and Link fields wrap the same container-and-path asset ID.
+        $reference = explode('::', $candidate, 3);
+        if (count($reference) === 3 && in_array($reference[0], ['statamic://asset', 'asset'], true)) {
+            return Assets::find($reference[1].'::'.$reference[2]);
+        }
+
         // An asset id, as an assets field stores it when it is configured with
         // more than one container.
         if (str_contains($candidate, '::') && ($asset = Assets::find($candidate))) {
