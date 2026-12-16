@@ -1,0 +1,160 @@
+# The suite, on every pull request and every push to main.
+#
+# Four jobs run the newest Statamic 6 on each PHP version it supports. One more
+# runs the oldest PHP and the oldest packages composer.json allows, because a
+# version floor is a promise and nothing else here checks it.
+
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Read-only: nothing here needs to write to the repository.
+permissions:
+  contents: read
+
+# A second push to the same branch cancels the first.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: PHP ${{ matrix.php }}, ${{ matrix.dependencies }} dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.2', '8.3', '8.4', '8.5']
+        dependencies: [newest]
+        include:
+          - php: '8.2'
+            dependencies: oldest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: dom, libxml, mbstring, zip, pdo_sqlite
+          coverage: none
+
+      - name: Check the manifest is well formed
+        run: composer validate --strict
+
+      # `update`, not `install`: the committed lock file was resolved for one PHP
+      # version, so each job resolves its own set.
+      - name: Install the newest dependencies
+        if: matrix.dependencies == 'newest'
+        run: composer update --prefer-dist --no-interaction --no-progress
+
+      # Composer refuses versions with security advisories, and would quietly
+      # install a recent Statamic here instead of the oldest one. Blocking is off
+      # for this job only. Nothing it installs is kept or deployed.
+      - name: Install the oldest dependencies the manifest allows
+        if: matrix.dependencies == 'oldest'
+        env:
+          COMPOSER_NO_BLOCKING: '1'
+          COMPOSER_NO_SECURITY_BLOCKING: '1'
+        run: composer update --prefer-lowest --prefer-stable --prefer-dist --no-interaction --no-progress
+
+      - name: Confirm which Statamic was installed
+        run: |
+          composer show statamic/cms | grep -E '^versions'
+          composer show statamic/cms | grep -E '^versions\s*:\s*\* v6\.'
+
+      - name: Confirm the oldest Statamic was installed
+        if: matrix.dependencies == 'oldest'
+        run: composer show statamic/cms | grep -F '* v6.0.0'
+
+      # The report's PDF tests need Chrome and veraPDF, and skip without them.
+      - name: Confirm Chrome is here
+        run: google-chrome --version
+
+      - name: Install veraPDF
+        run: |
+          curl -fsSL -o /tmp/verapdf.zip https://software.verapdf.org/rel/1.30/verapdf-greenfield-1.30.2-installer.zip
+          cd /tmp && unzip -q verapdf.zip
+          cat > /tmp/verapdf-auto.xml <<'XML'
+          <?xml version="1.0" encoding="UTF-8" standalone="no"?>
+          <AutomatedInstallation langpack="eng">
+              <com.izforge.izpack.panels.htmlhello.HTMLHelloPanel id="welcome"/>
+              <com.izforge.izpack.panels.target.TargetPanel id="install_dir"><installpath>/opt/verapdf</installpath></com.izforge.izpack.panels.target.TargetPanel>
+              <com.izforge.izpack.panels.packs.PacksPanel id="sdk_pack_select">
+                  <pack index="0" name="veraPDF GUI" selected="true"/>
+                  <pack index="1" name="veraPDF Mac and *nix Scripts" selected="true"/>
+                  <pack index="2" name="veraPDF Validation model" selected="false"/>
+                  <pack index="3" name="veraPDF Documentation" selected="false"/>
+                  <pack index="4" name="veraPDF Sample Plugins" selected="false"/>
+              </com.izforge.izpack.panels.packs.PacksPanel>
+              <com.izforge.izpack.panels.install.InstallPanel id="install"/>
+              <com.izforge.izpack.panels.finish.FinishPanel id="finish"/>
+          </AutomatedInstallation>
+          XML
+          sudo java -jar /tmp/verapdf-greenfield-1.30.2/verapdf-izpack-installer-1.30.2.jar /tmp/verapdf-auto.xml
+          sudo ln -sf /opt/verapdf/verapdf /usr/local/bin/verapdf
+          verapdf --version
+
+      # A skipped test fails the job, so a missing tool cannot look like a pass.
+      - name: Run the suite
+        if: matrix.dependencies == 'newest'
+        run: vendor/bin/pest --ci --fail-on-skipped
+
+      # One test reads the badge colours out of Statamic's compiled control panel
+      # file. Statamic 6.0.0 compiled that file differently, so the test cannot
+      # find them there. It runs in the four jobs above.
+      - name: Run the suite, without the one test that cannot read Statamic 6.0.0
+        if: matrix.dependencies == 'oldest'
+        run: vendor/bin/pest --ci --fail-on-skipped --exclude-filter='gives every badge a colour'
+
+  formatting:
+    name: Formatting
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+
+      - run: composer install --prefer-dist --no-interaction --no-progress
+      - run: vendor/bin/pint --test
+
+  assets:
+    name: Control panel assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+
+      # `install`, from the lock file: the build uses Statamic's own Vite plugin
+      # out of vendor, and a different Statamic version gives a different file.
+      - run: composer install --prefer-dist --no-interaction --no-progress
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - run: npm ci
+      - run: npm run build
+
+      # The build is committed and shipped, so it has to match its source.
+      - name: Committed build is current
+        run: |
+          git status --porcelain -- resources/dist
+          test -z "$(git status --porcelain -- resources/dist)"
